@@ -5,6 +5,7 @@ apps:
     gatewayUrl: ${GATEWAY_URL}
     jwtSecret: ''
     recaptchaSecret: ''
+    hrp: 'erd'
     faucetPrivateKeyMode: 'mnemonic' # 'mnemonic' or 'pem'
     faucetMnemonic: '***REMOVED-LEAKED-FAUCET-MNEMONIC***'
     faucetPemPath: ''
