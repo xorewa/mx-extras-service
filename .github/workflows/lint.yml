@@ -5,9 +5,9 @@ name: ESLint
 
 on:
   push:
-    branches: [main, development]
+    branches: [main, NewArc]
   pull_request:
-    branches: [main, development]
+    branches: [main, NewArc]
 
 jobs:
   build:
