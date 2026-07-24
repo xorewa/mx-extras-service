@@ -75,9 +75,16 @@ export class FaucetService {
     return this.apiConfigService.config.faucetRecaptchaBypass;
   }
 
-  private async getany() {
+  private async getNetworkConfig() {
     if (!this.networkConfig) {
-      this.networkConfig = await (this.provider as any)?.getNetworkConfig?.();
+      if (!this.provider) {
+        throw new Error('Provider not initialized — cannot fetch network config');
+      }
+      try {
+        this.networkConfig = await this.provider.getNetworkConfig();
+      } catch (error) {
+        throw new Error(`Failed to fetch network config: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
 
     return this.networkConfig;
@@ -105,7 +112,7 @@ export class FaucetService {
       throw new Error('Invalid bech32 address');
     }
 
-    const networkConfig = await this.getany();
+    const networkConfig = await this.getNetworkConfig();
     if (!networkConfig) {
       throw new Error('Network config could not be fetched');
     }
@@ -248,7 +255,7 @@ export class FaucetService {
     }
 
     // v15: fetch nonce directly from the provider
-    const accountOnNetwork = await (this.provider as any).getAccount(
+    const accountOnNetwork = await this.provider.getAccount(
       Address.newFromBech32(this.faucetAddress)
     );
 
