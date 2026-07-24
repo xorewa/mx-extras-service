@@ -7,7 +7,7 @@ apps:
     recaptchaSecret: ''
     hrp: 'erd'
     faucetPrivateKeyMode: 'mnemonic' # 'mnemonic' or 'pem'
-    faucetMnemonic: '***REMOVED-LEAKED-FAUCET-MNEMONIC***'
+    faucetMnemonic: ${FAUCET_MNEMONIC}
     faucetPemPath: ''
     faucetPemIndex: 0
     faucetAmount: '1000000000000000000'
