@@ -10,7 +10,7 @@ apps:
     faucetMnemonic: ${FAUCET_MNEMONIC}
     faucetPemPath: ''
     faucetPemIndex: 0
-    faucetAmount: '1000000000000000000'
+    faucetAmount: '5000000000000000000'
     faucetToken: ''
     faucetTokenAmount: ''
     faucetRecaptchaSecret: ''
