@@ -16,9 +16,12 @@ export class CacheInfo {
     ttl: Constants.oneHour(),
   };
 
-  static FaucetAddress(address: string): CacheInfo {
+  // Cooldown keys are scoped by chain so multiple faucet extras instances that
+  // share one Redis (e.g. devnet + ldevnet on :6379) don't collide: a request
+  // on one network must not block or mis-report the same address on another.
+  static FaucetAddress(address: string, chainId?: string): CacheInfo {
     return {
-      key: `faucet:${address}`,
+      key: chainId ? `faucet:${chainId}:${address}` : `faucet:${address}`,
       ttl: Constants.oneHour(),
     };
   }

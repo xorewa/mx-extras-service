@@ -19,6 +19,12 @@ export interface Config {
       faucetRecaptchaSecret: string;
       faucetRecaptchaBypass: boolean;
       faucetCooldownSameAddressInSec: number;
+      passkeys: {
+        rpId: string;
+        rpName: string;
+        origins: string[];
+        challengeTtlSeconds: number;
+      };
     };
   };
   libs: {

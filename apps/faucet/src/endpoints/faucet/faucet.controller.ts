@@ -31,7 +31,15 @@ export class FaucetController {
 
     const success = await this.faucetService.retrieveFunds(address, undefined, clientIp, captcha);
     if (!success) {
-      throw new HttpException('Funds already received', HttpStatus.TOO_MANY_REQUESTS);
+      const remainingSeconds =
+        await this.faucetService.getCooldownRemainingSeconds(address);
+      throw new HttpException(
+        {
+          message: 'Funds already received',
+          remainingSeconds,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
 
     return {

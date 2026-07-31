@@ -8,7 +8,9 @@
   "scripts": {
     "prebuild": "rimraf dist",
     "build": "nest build",
-    "build:all": "nest build faucet && nest build common",
+    "postbuild": "npm run copy-dist-assets",
+    "build:all": "nest build faucet && nest build common && npm run copy-dist-assets",
+    "copy-dist-assets": "mkdir -p dist/config dist/apps/faucet/docs && cp config/config.yaml dist/config/config.yaml && cp config/schema.yaml dist/config/schema.yaml && cp apps/faucet/docs/swagger.md dist/apps/faucet/docs/swagger.md",
     "build:infra": "npm run build:all && npm run copy-config-infra",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start:faucet": "cross-env NODE_APP=faucet npm run start",
@@ -26,7 +28,7 @@
     "generate-types": "mxnest schema types config/schema.yaml libs/common/src/entities/config.d.ts"
   },
   "dependencies": {
-    "@multiversx/sdk-core": "15.4.1",
+    "@multiversx/sdk-core": "13.2.1",
     "@multiversx/sdk-nestjs-auth": "3.7.8",
     "@multiversx/sdk-nestjs-cache": "3.7.8",
     "@multiversx/sdk-nestjs-cli": "1.0.2",
@@ -36,7 +38,7 @@
     "@multiversx/sdk-nestjs-monitoring": "3.7.8",
     "@multiversx/sdk-nestjs-rabbitmq": "3.7.8",
     "@multiversx/sdk-nestjs-redis": "3.7.8",
-    "@multiversx/sdk-wallet": "4.6.0",
+    "@multiversx/sdk-network-providers": "2.4.3",
     "@nestjs/bull": "^10.0.1",
     "@nestjs/common": "10.2.0",
     "@nestjs/config": "3.0.1",
@@ -49,6 +51,8 @@
     "@nestjs/swagger": "7.1.16",
     "@nestjs/typeorm": "10.0.0",
     "@nestjs/websockets": "10.2.8",
+    "@simplewebauthn/server": "10.0.1",
+    "@simplewebauthn/types": "10.0.0",
     "agentkeepalive": "^4.3.0",
     "bull": "^4.10.4",
     "cache-manager": "^5.2.1",
@@ -64,7 +68,6 @@
     "mysql2": "^3.3.1",
     "nest-winston": "^1.9.2",
     "prom-client": "^14.2.0",
-    "protobufjs": "7.6.5",
     "reflect-metadata": "^0.1.13",
     "rimraf": "^5.0.0",
     "rxjs": "^7.8.1",
@@ -124,8 +127,12 @@
     "coverageDirectory": "../coverage",
     "testEnvironment": "node",
     "moduleNameMapper": {
-      "^@libs/common(|/.*)$": "<rootDir>/libs/common/src/$1",
-      "^@libs/common": "<rootDir>/libs/common"
+      "^@libs/common(|/.*)$": "<rootDir>/../libs/common/src/$1",
+      "^@libs/common": "<rootDir>/../libs/common",
+      "^@libs/entities(|/.*)$": "<rootDir>/../libs/entities/src/$1",
+      "^@libs/entities": "<rootDir>/../libs/entities",
+      "^@libs/services(|/.*)$": "<rootDir>/../libs/services/src/$1",
+      "^@libs/services": "<rootDir>/../libs/services"
     }
   }
 }

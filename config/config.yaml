@@ -1,6 +1,6 @@
 apps:
   faucet:
-    port: 3000
+    port: 3001
     useCachingInterceptor: true
     gatewayUrl: ${GATEWAY_URL}
     jwtSecret: ''
@@ -16,6 +16,12 @@ apps:
     faucetRecaptchaSecret: ''
     faucetRecaptchaBypass: true
     faucetCooldownSameAddressInSec: 600
+    passkeys:
+      rpId: 'localhost'
+      rpName: 'MultiversX Wallet'
+      origins:
+        - 'http://localhost:3000'
+      challengeTtlSeconds: 300
 libs:
   common:
     network: ${NETWORK}

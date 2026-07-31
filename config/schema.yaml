@@ -17,6 +17,15 @@ apps:
     faucetRecaptchaSecret: string
     faucetRecaptchaBypass: boolean
     faucetCooldownSameAddressInSec: integer
+    passkeys:
+      rpId: string
+      rpName: string
+      origins:
+        type: array
+        items: string
+      challengeTtlSeconds:
+        type: integer
+        default: 300
 libs:
   common:
     network:
