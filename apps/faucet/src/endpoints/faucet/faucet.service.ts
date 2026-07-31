@@ -261,20 +261,26 @@ export class FaucetService {
   }
 
   private async getNonce(): Promise<number> {
-    const value = await this.cachingService.get(CacheInfo.FaucetNonce.key);
+    const networkConfig = await this.getNetworkConfig();
+    const cacheInfo = CacheInfo.FaucetNonce(
+      this.faucetAddress,
+      networkConfig?.ChainID,
+    );
+
+    const value = await this.cachingService.get(cacheInfo.key);
     if (!value && value !== 0) {
       const accountNonce = await this.getLatestNonce();
 
       await this.cachingService.set(
-        CacheInfo.FaucetNonce.key,
+        cacheInfo.key,
         accountNonce,
-        CacheInfo.FaucetNonce.ttl,
+        cacheInfo.ttl,
       );
 
       return accountNonce;
     }
 
-    return await this.cachingService.incrementRemote(CacheInfo.FaucetNonce.key);
+    return await this.cachingService.incrementRemote(cacheInfo.key);
   }
 
   async getLatestNonce(): Promise<number> {

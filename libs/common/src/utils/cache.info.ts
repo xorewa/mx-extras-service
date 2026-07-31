@@ -26,8 +26,16 @@ export class CacheInfo {
     };
   }
 
-  static FaucetNonce: CacheInfo = {
-    key: "faucetNonce",
-    ttl: Constants.oneMonth(),
-  };
+  // Scoped by the faucet's own sending address (and chain, matching
+  // FaucetAddress above) so rotating the faucet mnemonic can't inherit a
+  // stale nonce cached for the previous sending address — that mismatch
+  // caused real sends to be rejected as "veryHighNonceInTx".
+  static FaucetNonce(faucetAddress: string, chainId?: string): CacheInfo {
+    return {
+      key: chainId
+        ? `faucetNonce:${chainId}:${faucetAddress}`
+        : `faucetNonce:${faucetAddress}`,
+      ttl: Constants.oneMonth(),
+    };
+  }
 }
