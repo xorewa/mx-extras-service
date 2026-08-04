@@ -9,7 +9,6 @@
     "target": "es2017",
     "sourceMap": true,
     "outDir": "./dist",
-    "baseUrl": "./",
     "incremental": true,
     // enable strict null checks as a best practice
     "strictNullChecks": true,
@@ -39,28 +38,28 @@
     "resolveJsonModule": true,
     "paths": {
       "@libs/common": [
-        "libs/common/src"
+        "./libs/common/src"
       ],
       "@libs/common/*": [
-        "libs/common/src/*"
+        "./libs/common/src/*"
       ],
       "@libs/entities": [
-        "libs/entities/src"
+        "./libs/entities/src"
       ],
       "@libs/entities/*": [
-        "libs/entities/src/*"
+        "./libs/entities/src/*"
       ],
       "@libs/database": [
-        "libs/database/src"
+        "./libs/database/src"
       ],
       "@libs/database/*": [
-        "libs/database/src/*"
+        "./libs/database/src/*"
       ],
       "@libs/services": [
-        "libs/services/src"
+        "./libs/services/src"
       ],
       "@libs/services/*": [
-        "libs/services/src/*"
+        "./libs/services/src/*"
       ],
     }
   }
