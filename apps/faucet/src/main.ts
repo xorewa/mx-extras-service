@@ -34,7 +34,6 @@ import { LibraryConfig } from '@multiversx/sdk-core/out';
 async function bootstrap() {
   const publicApp = await NestFactory.create(PublicAppModule);
   publicApp.use(bodyParser.json({ limit: '1mb' }));
-  publicApp.enableCors();
   publicApp.useLogger(publicApp.get(WINSTON_MODULE_NEST_PROVIDER));
   publicApp.use(cookieParser());
 
@@ -43,6 +42,13 @@ async function bootstrap() {
   const appConfigService = publicApp.get<AppConfigService>(AppConfigService);
   const commonConfigService = publicApp.get<CommonConfigService>(CommonConfigService);
   const metricsService = privateApp.get<MetricsService>(MetricsService);
+
+  // Same allowlist native-auth itself uses (config.nativeAuth.acceptedOrigins)
+  // -- CORS was previously wide open (enableCors() with no options), letting
+  // any origin make credentialed cross-origin requests to this API.
+  publicApp.enableCors({
+    origin: commonConfigService.config.nativeAuth.acceptedOrigins,
+  });
 
   LibraryConfig.DefaultAddressHrp = appConfigService.config.hrp ?? 'erd';
   const globalInterceptors: NestInterceptor[] = [];

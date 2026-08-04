@@ -51,8 +51,6 @@
     "@nestjs/swagger": "7.1.16",
     "@nestjs/typeorm": "10.0.0",
     "@nestjs/websockets": "10.2.8",
-    "@simplewebauthn/server": "10.0.1",
-    "@simplewebauthn/types": "10.0.0",
     "agentkeepalive": "^4.3.0",
     "bull": "^4.10.4",
     "cache-manager": "^5.2.1",

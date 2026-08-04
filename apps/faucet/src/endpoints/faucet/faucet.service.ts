@@ -118,74 +118,104 @@ export class FaucetService {
       }
     }
 
-    if (address !== this.faucetAddress) {
-      const isAddressUsed = await this.cachingService.get(
-        CacheInfo.FaucetAddress(address, networkConfig.ChainID).key,
+    // NOTE: Constants.oneSecond() === 1 (it counts SECONDS for Redis `EX`), so
+    // this is plain seconds; epoch-ms math below needs `* 1000`.
+    const cooldownTtlSeconds =
+      Constants.oneSecond() *
+      this.apiConfigService.config.faucetCooldownSameAddressInSec;
+    const isSelfFaucetAddress = address === this.faucetAddress;
+    const lockKey = CacheInfo.FaucetLock(address, networkConfig.ChainID).key;
+
+    // Atomically claim this address's cooldown slot via Redis INCR *before*
+    // sending anything. incrementRemote() sets the key's TTL on first
+    // creation in the same call, so only the caller that observes the
+    // result === 1 has legitimately claimed the slot -- any other concurrent
+    // caller for the same address (in-flight or already cooled down)
+    // observes >= 2 and is rejected here, before it can send funds. This
+    // closes a race in the previous get-then-set check: that check and the
+    // cooldown write happened on opposite ends of the send, so concurrent
+    // requests for the same address could all pass the check and all send
+    // funds before any of them recorded the cooldown.
+    if (!isSelfFaucetAddress) {
+      const claimOrder = await this.cachingService.incrementRemote(
+        lockKey,
+        cooldownTtlSeconds,
       );
-      if (isAddressUsed) {
+      if (claimOrder !== 1) {
         return false;
       }
     }
 
-    const tx = new Transaction({
-      chainID: networkConfig.ChainID,
-      gasLimit: networkConfig.MinGasLimit,
-      gasPrice: networkConfig.MinGasPrice,
-      receiver: Address.newFromBech32(address),
-      value: this.apiConfigService.config.faucetAmount,
-      sender: Address.newFromBech32(this.faucetAddress),
-    });
+    try {
+      const tx = new Transaction({
+        chainID: networkConfig.ChainID,
+        gasLimit: networkConfig.MinGasLimit,
+        gasPrice: networkConfig.MinGasPrice,
+        receiver: Address.newFromBech32(address),
+        value: this.apiConfigService.config.faucetAmount,
+        sender: Address.newFromBech32(this.faucetAddress),
+      });
 
-    const txNonce = nonce ?? (await this.getNonce());
-
-    this.logger.log(
-      `Sending faucet xEGLD to address '${address}' with nonce '${txNonce}', ip '${clientIp}', chain ID '${networkConfig.ChainID.valueOf()}', captcha '${captcha}'`,
-    );
-
-    tx.setNonce(txNonce);
-
-    const signature = await this.signer.sign(tx.serializeForSigning());
-    tx.applySignature(signature);
-
-    await this.provider.sendTransaction(tx);
-
-    const faucetToken = this.apiConfigService.config.faucetToken;
-    if (faucetToken && nonce === undefined) {
-      const tx2 = this.getTransaction(address, faucetToken, networkConfig);
-
-      const nonce2 = await this.getNonce();
-      tx2.setNonce(nonce2);
+      const txNonce = nonce ?? (await this.getNonce());
 
       this.logger.log(
-        `Sending faucet token to address '${address}' with nonce '${nonce2}', ip '${clientIp}'`,
+        `Sending faucet xEGLD to address '${address}' with nonce '${txNonce}', ip '${clientIp}', chain ID '${networkConfig.ChainID.valueOf()}'`,
       );
 
-      const signature2 = await this.signer.sign(tx2.serializeForSigning());
-      tx2.applySignature(signature2);
+      tx.setNonce(txNonce);
 
-      await this.provider.sendTransaction(tx2);
+      const signature = await this.signer.sign(tx.serializeForSigning());
+      tx.applySignature(signature);
+
+      await this.provider.sendTransaction(tx);
+
+      const faucetToken = this.apiConfigService.config.faucetToken;
+      if (faucetToken && nonce === undefined) {
+        const tx2 = this.getTransaction(address, faucetToken, networkConfig);
+
+        const nonce2 = await this.getNonce();
+        tx2.setNonce(nonce2);
+
+        this.logger.log(
+          `Sending faucet token to address '${address}' with nonce '${nonce2}', ip '${clientIp}'`,
+        );
+
+        const signature2 = await this.signer.sign(tx2.serializeForSigning());
+        tx2.applySignature(signature2);
+
+        await this.provider.sendTransaction(tx2);
+      }
+
+      // Store the cooldown expiry (epoch ms) so the controller can compute
+      // and return the remaining wait time to the wallet via
+      // getCooldownRemainingSeconds(). This is a distinct key from the
+      // FaucetLock claim above -- purely for display, never used as a gate.
+      const cooldownExpiresAt = Date.now() + cooldownTtlSeconds * 1000;
+
+      await this.cachingService.set(
+        CacheInfo.FaucetAddress(address, networkConfig.ChainID).key,
+        cooldownExpiresAt,
+        cooldownTtlSeconds,
+      );
+
+      return true;
+    } catch (error) {
+      // A failed send must not cost the caller their cooldown window --
+      // release the claim so a genuine retry after a transient failure
+      // (network/provider error) isn't rejected as "already used". Guard the
+      // release itself so a Redis hiccup here can't mask the real error.
+      if (!isSelfFaucetAddress) {
+        try {
+          await this.cachingService.deleteRemote(lockKey);
+        } catch (releaseError) {
+          this.logger.error(
+            `Failed to release faucet cooldown lock for '${address}'`,
+            releaseError,
+          );
+        }
+      }
+      throw error;
     }
-
-    // Store the cooldown expiry (epoch ms) instead of a bare `true` so the
-    // controller can compute and return the remaining wait time to the wallet.
-    // The key still expires via its TTL, so while it exists the timestamp is in
-    // the future and the cooldown read below (`if (isAddressUsed)`) stays truthy.
-    // NOTE: Constants.oneSecond() === 1 (it counts SECONDS for Redis `EX`), so
-    // the TTL below is `cooldown` seconds, but epoch-ms math needs `* 1000`.
-    const cooldownMs =
-      Constants.oneSecond() *
-      this.apiConfigService.config.faucetCooldownSameAddressInSec *
-      1000;
-    const cooldownExpiresAt = Date.now() + cooldownMs;
-
-    await this.cachingService.set(
-      CacheInfo.FaucetAddress(address, networkConfig.ChainID).key,
-      cooldownExpiresAt,
-      Constants.oneSecond() *
-        this.apiConfigService.config.faucetCooldownSameAddressInSec,
-    );
-
-    return true;
   }
 
   /**

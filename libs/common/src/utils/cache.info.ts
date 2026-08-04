@@ -26,6 +26,18 @@ export class CacheInfo {
     };
   }
 
+  // Separate from FaucetAddress above -- this key exists purely as an atomic
+  // mutex (claimed via CacheService.incrementRemote, i.e. Redis INCR) to
+  // close the race between checking an address's cooldown and recording it.
+  // It is never read for display; FaucetAddress still holds the human
+  // readable cooldown-expiry timestamp getCooldownRemainingSeconds() uses.
+  static FaucetLock(address: string, chainId?: string): CacheInfo {
+    return {
+      key: chainId ? `faucetLock:${chainId}:${address}` : `faucetLock:${address}`,
+      ttl: Constants.oneHour(),
+    };
+  }
+
   // Scoped by the faucet's own sending address (and chain, matching
   // FaucetAddress above) so rotating the faucet mnemonic can't inherit a
   // stale nonce cached for the previous sending address — that mismatch

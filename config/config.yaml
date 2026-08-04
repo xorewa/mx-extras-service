@@ -16,12 +16,6 @@ apps:
     faucetRecaptchaSecret: ''
     faucetRecaptchaBypass: true
     faucetCooldownSameAddressInSec: 600
-    passkeys:
-      rpId: 'localhost'
-      rpName: 'MultiversX Wallet'
-      origins:
-        - 'http://localhost:3000'
-      challengeTtlSeconds: 300
 libs:
   common:
     network: ${NETWORK}
@@ -39,8 +33,11 @@ libs:
       port: 6379
     nativeAuth:
       # maxExpirySeconds:
+      # Restricted to the wallet dapp's real local dev origin (vite.config.ts
+      # defaults to port 3002 with the basicSsl plugin, i.e. https, not http)
+      # -- '*' disabled native-auth's per-origin token binding entirely.
       acceptedOrigins:
-        - '*'
+        - 'https://localhost:3002'
     security:
       admins: []
       #rateLimiterSecret:
