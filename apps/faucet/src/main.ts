@@ -70,7 +70,11 @@ async function bootstrap() {
   const document = SwaggerModule.createDocument(publicApp, config);
   SwaggerModule.setup('', publicApp, document);
 
-  await publicApp.listen(appConfigService.config.port);
+  // Standard PORT env var override, e.g. for running a second local instance
+  // (LDevnet's dedicated extras on :3029, alongside the config-default 3001
+  // instance) without needing to hand-edit config.yaml's port for each one.
+  const port = process.env.PORT ? Number(process.env.PORT) : appConfigService.config.port;
+  await publicApp.listen(port);
 
   const logger = new Logger('Bootstrapper');
 
@@ -93,7 +97,7 @@ async function bootstrap() {
   // eslint-disable-next-line @typescript-eslint/no-floating-promises
   pubSubApp.listen();
 
-  logger.log(`Public API active: ${appConfigService.config.port}`);
+  logger.log(`Public API active: ${port}`);
 }
 
 // eslint-disable-next-line @typescript-eslint/no-floating-promises

@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import {
   Account,
   Address,
@@ -11,6 +16,7 @@ import {
   NetworkConfig,
   ProxyNetworkProvider,
 } from '@multiversx/sdk-network-providers/out';
+import { ErrNetworkProvider } from '@multiversx/sdk-network-providers/out/errors';
 import qs from 'qs';
 import { readFileSync } from 'fs';
 import { UserSecretKey } from '@multiversx/sdk-wallet/out';
@@ -127,24 +133,56 @@ export class FaucetService {
     const lockKey = CacheInfo.FaucetLock(address, networkConfig.ChainID).key;
 
     // Atomically claim this address's cooldown slot via Redis INCR *before*
-    // sending anything. incrementRemote() sets the key's TTL on first
-    // creation in the same call, so only the caller that observes the
-    // result === 1 has legitimately claimed the slot -- any other concurrent
-    // caller for the same address (in-flight or already cooled down)
-    // observes >= 2 and is rejected here, before it can send funds. This
-    // closes a race in the previous get-then-set check: that check and the
-    // cooldown write happened on opposite ends of the send, so concurrent
-    // requests for the same address could all pass the check and all send
-    // funds before any of them recorded the cooldown.
+    // sending anything, so only the caller that observes the result === 1
+    // has legitimately claimed the slot -- any other concurrent caller for
+    // the same address (in-flight or already cooled down) observes >= 2 and
+    // is rejected here, before it can send funds. This closes a race in the
+    // previous get-then-set check: that check and the cooldown write
+    // happened on opposite ends of the send, so concurrent requests for the
+    // same address could all pass the check and all send funds before any
+    // of them recorded the cooldown.
+    //
+    // The TTL is applied in a SEPARATE call, only when claimOrder === 1 --
+    // NOT by passing it to incrementRemote() itself. RedisCacheService's
+    // increment() runs `INCR` then, whenever a ttl argument is given,
+    // unconditionally `EXPIRE` -- on every call, not just the one that
+    // creates the key. Passing cooldownTtlSeconds to incrementRemote() on
+    // every attempt (including every rejected retry) was a sliding-
+    // expiration bug: each retry reset this address's cooldown window from
+    // that moment, so an address that kept retrying while rate-limited would
+    // never actually see the lock expire. It also desynced this lock from
+    // the separate FaucetAddress display key below (set once, never
+    // refreshed), which is why getCooldownRemainingSeconds() could report 0
+    // -- and the wallet fall back to a flat "already received" message --
+    // while a request was still genuinely blocked.
     if (!isSelfFaucetAddress) {
-      const claimOrder = await this.cachingService.incrementRemote(
-        lockKey,
-        cooldownTtlSeconds,
-      );
+      const claimOrder = await this.cachingService.incrementRemote(lockKey);
+      if (claimOrder === 1) {
+        await this.cachingService.setTtlRemote(lockKey, cooldownTtlSeconds);
+      }
       if (claimOrder !== 1) {
         return false;
       }
     }
+
+    // getNonce() hands out nonces from a cached counter that increments
+    // optimistically on every call, regardless of whether the send it was
+    // obtained for actually gets confirmed on-chain -- there's no periodic
+    // resync against the real account nonce (only a one-time bootstrap the
+    // first time the key doesn't exist). A definite failure below must give
+    // its nonce back, or the counter permanently drifts ahead of what the
+    // chain actually has: confirmed live, this drifted to a cached value of
+    // 14 while the real on-chain nonce for the faucet account was still 0,
+    // meaning every single send since had been using a nonce the chain
+    // could never accept, and would keep failing forever without a manual
+    // reset. Tracked here (rather than inside getNonce() itself) so only
+    // nonces actually obtained from the cache in *this* call are rolled
+    // back -- not ones passed in explicitly via the `nonce` parameter.
+    let nonceCallsThisAttempt = 0;
+    const getNonceTracked = async () => {
+      nonceCallsThisAttempt += 1;
+      return this.getNonce();
+    };
 
     try {
       const tx = new Transaction({
@@ -156,7 +194,7 @@ export class FaucetService {
         sender: Address.newFromBech32(this.faucetAddress),
       });
 
-      const txNonce = nonce ?? (await this.getNonce());
+      const txNonce = nonce ?? (await getNonceTracked());
 
       this.logger.log(
         `Sending faucet xEGLD to address '${address}' with nonce '${txNonce}', ip '${clientIp}', chain ID '${networkConfig.ChainID.valueOf()}'`,
@@ -173,7 +211,7 @@ export class FaucetService {
       if (faucetToken && nonce === undefined) {
         const tx2 = this.getTransaction(address, faucetToken, networkConfig);
 
-        const nonce2 = await this.getNonce();
+        const nonce2 = await getNonceTracked();
         tx2.setNonce(nonce2);
 
         this.logger.log(
@@ -200,6 +238,24 @@ export class FaucetService {
 
       return true;
     } catch (error) {
+      // Give back every nonce this attempt actually consumed from the
+      // shared cached counter -- see the comment above getNonceTracked().
+      // Guarded the same way as the lock release below: a Redis hiccup here
+      // must not mask the real error this catch block is about to surface.
+      for (let i = 0; i < nonceCallsThisAttempt; i++) {
+        try {
+          await this.cachingService.decrementRemote(
+            CacheInfo.FaucetNonce(this.faucetAddress, networkConfig.ChainID)
+              .key,
+          );
+        } catch (releaseError) {
+          this.logger.error(
+            `Failed to roll back faucet nonce counter for '${this.faucetAddress}'`,
+            releaseError,
+          );
+        }
+      }
+
       // A failed send must not cost the caller their cooldown window --
       // release the claim so a genuine retry after a transient failure
       // (network/provider error) isn't rejected as "already used". Guard the
@@ -214,6 +270,25 @@ export class FaucetService {
           );
         }
       }
+
+      // The faucet's own account running out of balance is an operational
+      // condition, not a caller error or a code bug -- surface a clear,
+      // actionable message instead of letting the raw gateway error (which
+      // includes the faucet's own address, internal implementation detail)
+      // reach the wallet as an opaque "Internal server error".
+      if (
+        error instanceof ErrNetworkProvider &&
+        error.message.includes('insufficient funds')
+      ) {
+        this.logger.error(
+          `Faucet account '${this.faucetAddress}' is out of funds`,
+          error,
+        );
+        throw new ServiceUnavailableException(
+          'The faucet is temporarily out of funds. Please try again later.',
+        );
+      }
+
       throw error;
     }
   }

@@ -33,7 +33,7 @@ libs:
     nativeAuth:
       # maxExpirySeconds:
       acceptedOrigins:
-        - 'https://localhost:3002'
+        - 'https://localhost:3005'
     security:
       admins: []
       #rateLimiterSecret:

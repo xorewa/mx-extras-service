@@ -15,6 +15,7 @@
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start:faucet": "cross-env NODE_APP=faucet npm run start",
     "start": "npm run copy-config && npm run nest-start",
+    "start:ldevnet": "npm run build && cross-env NODE_ENV=devnet NETWORK=custom PORT=3029 API_URL=https://192.168.1.147:3001 GATEWAY_URL=http://192.168.1.147:7950 NODE_EXTRA_CA_CERTS=./certs/ldevnet-lan.pem node -r source-map-support/register dist/apps/faucet/src/main",
     "copy-config-infra": "mkdir -p dist/config && cp .multiversx/config/config.yaml dist/config/config.yaml && cp config/schema.yaml dist/config/schema.yaml",
     "copy-config": "mkdir -p ./apps/$NODE_APP/config && cp ./config/config.yaml ./apps/$NODE_APP/config/config.yaml && cp ./config/schema.yaml ./apps/$NODE_APP/config/schema.yaml",
     "nest-start": "sh -c 'nest start $NODE_APP $( [ \"$NODE_WATCH\" = \"true\" ] && echo \"--watch\" ) $( [ \"$NODE_DEBUG\" = \"true\" ] && echo \"--debug\" )'",

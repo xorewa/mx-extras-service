@@ -10,7 +10,7 @@ apps:
     faucetMnemonic: ${FAUCET_MNEMONIC}
     faucetPemPath: ''
     faucetPemIndex: 0
-    faucetAmount: '5000000000000000000'
+    faucetAmount: '3000000000000000000000' # 3000 xeGLD -- sized for staking/validator testing (min stake)
     faucetToken: ''
     faucetTokenAmount: ''
     faucetRecaptchaSecret: ''
@@ -34,10 +34,10 @@ libs:
     nativeAuth:
       # maxExpirySeconds:
       # Restricted to the wallet dapp's real local dev origin (vite.config.ts
-      # defaults to port 3002 with the basicSsl plugin, i.e. https, not http)
+      # defaults to port 3005 with the basicSsl plugin, i.e. https, not http)
       # -- '*' disabled native-auth's per-origin token binding entirely.
       acceptedOrigins:
-        - 'https://localhost:3002'
+        - 'https://localhost:3005'
     security:
       admins: []
       #rateLimiterSecret:

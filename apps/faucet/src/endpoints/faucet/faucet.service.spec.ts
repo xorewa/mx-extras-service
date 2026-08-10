@@ -1,4 +1,6 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 import { Mnemonic } from '@multiversx/sdk-wallet';
+import { ErrNetworkProvider } from '@multiversx/sdk-network-providers/out/errors';
 import { FaucetService } from './faucet.service';
 
 // Exercises the real FaucetService.retrieveFunds() -- only the CacheService
@@ -13,6 +15,8 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
     get: jest.fn(),
     set: jest.fn(),
     incrementRemote: jest.fn(),
+    setTtlRemote: jest.fn(),
+    decrementRemote: jest.fn(),
     deleteRemote: jest.fn(),
   };
 
@@ -85,6 +89,50 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
     expect(cachingService.set).not.toHaveBeenCalled();
   });
 
+  // Regression test for a sliding-expiration bug: incrementRemote(key, ttl)
+  // used to be called with cooldownTtlSeconds on every attempt, including
+  // rejected retries. RedisCacheService.increment() runs EXPIRE on every
+  // call it's given a ttl for, not just the one that creates the key -- so
+  // an address that kept retrying while already locked out would keep
+  // resetting its own cooldown window, potentially never seeing it expire.
+  // The fix moves the TTL write to a separate setTtlRemote() call, gated on
+  // claimOrder === 1, so only the request that actually creates the lock
+  // sets its expiry.
+  it('does not refresh the cooldown lock TTL on a rejected (already-claimed) retry', async () => {
+    const service = buildService();
+    cachingService.incrementRemote.mockResolvedValue(2); // already locked
+
+    await service.retrieveFunds(
+      'erd1qyu5wthldzr8wx5c9ucg8kjagg0jfs53s8nr3zpz3hypefsdd8ssycr6th',
+      undefined,
+      '127.0.0.1',
+      '',
+    );
+
+    expect(cachingService.incrementRemote).toHaveBeenCalledWith(
+      expect.stringContaining('faucetLock:'),
+    );
+    expect(cachingService.setTtlRemote).not.toHaveBeenCalled();
+  });
+
+  it('sets the cooldown lock TTL exactly once, only for the request that creates it', async () => {
+    const service = buildService();
+    cachingService.incrementRemote.mockResolvedValue(1); // first/winning claim
+
+    await service.retrieveFunds(
+      'erd1qyu5wthldzr8wx5c9ucg8kjagg0jfs53s8nr3zpz3hypefsdd8ssycr6th',
+      undefined,
+      '127.0.0.1',
+      '',
+    );
+
+    expect(cachingService.setTtlRemote).toHaveBeenCalledTimes(1);
+    expect(cachingService.setTtlRemote).toHaveBeenCalledWith(
+      expect.stringContaining('faucetLock:'),
+      600,
+    );
+  });
+
   it('only the caller that wins the atomic claim (order === 1) sends funds; the loser is rejected without sending', async () => {
     const service = buildService();
     // Simulates two concurrent requests for the same address: Redis INCR
@@ -140,5 +188,63 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
     expect(cachingService.deleteRemote).toHaveBeenCalledTimes(1);
     // The failed send must never have recorded a cooldown for the caller.
     expect(cooldownWriteCalls()).toHaveLength(0);
+  });
+
+  it('reports the faucet running out of funds as a clear, user-facing 503 instead of a raw 500', async () => {
+    const service = buildService();
+    cachingService.incrementRemote.mockResolvedValue(1);
+    // Real ErrNetworkProvider, shaped exactly like what
+    // ProxyNetworkProvider.handleApiError throws for a real gateway
+    // rejection -- not a generic mocked Error.
+    const insufficientFundsError = new ErrNetworkProvider(
+      'transaction/send',
+      'transaction generation failed: insufficient funds for address erd1qyu5wthldzr8wx5c9ucg8kjagg0jfs53s8nr3zpz3hypefsdd8ssycr6th',
+    );
+    (service.provider as any).sendTransaction = jest
+      .fn()
+      .mockRejectedValue(insufficientFundsError);
+
+    const call = service.retrieveFunds(
+      'erd1qyu5wthldzr8wx5c9ucg8kjagg0jfs53s8nr3zpz3hypefsdd8ssycr6th',
+      undefined,
+      '127.0.0.1',
+      '',
+    );
+
+    await expect(call).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(call).rejects.toThrow(
+      'The faucet is temporarily out of funds. Please try again later.',
+    );
+    // The lock must still be released so a legitimate retry later isn't
+    // blocked by this failed attempt.
+    expect(cachingService.deleteRemote).toHaveBeenCalledTimes(1);
+    // Regression test: the nonce this attempt drew from the shared cached
+    // counter must be given back on failure. Without this, the counter
+    // drifts permanently ahead of the real on-chain nonce with every failed
+    // send -- confirmed live in this exact deployment, where it reached 14
+    // while the faucet account's real nonce was still 0, silently breaking
+    // every subsequent send until the counter was manually reset.
+    expect(cachingService.decrementRemote).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reclassify other ErrNetworkProvider failures as out-of-funds', async () => {
+    const service = buildService();
+    cachingService.incrementRemote.mockResolvedValue(1);
+    const otherGatewayError = new ErrNetworkProvider(
+      'transaction/send',
+      'transaction generation failed: nonce too low',
+    );
+    (service.provider as any).sendTransaction = jest
+      .fn()
+      .mockRejectedValue(otherGatewayError);
+
+    await expect(
+      service.retrieveFunds(
+        'erd1qyu5wthldzr8wx5c9ucg8kjagg0jfs53s8nr3zpz3hypefsdd8ssycr6th',
+        undefined,
+        '127.0.0.1',
+        '',
+      ),
+    ).rejects.toBe(otherGatewayError);
   });
 });
