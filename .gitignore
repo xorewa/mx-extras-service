@@ -48,3 +48,6 @@ lerna-debug.log*
 .env
 .env.custom
 .env.devnet
+
+# Local scratch scripts with test-wallet secrets -- never committed
+ldevnet-faucet-test.js
