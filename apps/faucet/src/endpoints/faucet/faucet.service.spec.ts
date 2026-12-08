@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { ServiceUnavailableException } from '@nestjs/common';
 import {
   ErrNetworkProvider,
@@ -5,6 +8,8 @@ import {
   Transaction,
   TransactionComputer,
   UserVerifier,
+  UserPem,
+  UserSigner,
 } from '@multiversx/sdk-core';
 import { FaucetService } from './faucet.service';
 
@@ -25,7 +30,14 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
     deleteRemote: jest.fn(),
   };
 
-  const buildService = (faucetToken = '', faucetTokenAmount = '') => {
+  const apiService = { post: jest.fn() };
+  const recipient =
+    'erd1qyu5wthldzr8wx5c9ucg8kjagg0jfs53s8nr3zpz3hypefsdd8ssycr6th';
+  const buildService = (
+    faucetToken = '',
+    faucetTokenAmount = '',
+    overrides = {},
+  ) => {
     const apiConfigService = {
       config: {
         gatewayUrl: 'https://example-gateway.invalid',
@@ -38,9 +50,9 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
         faucetTokenAmount,
         faucetCooldownSameAddressInSec: 600,
         faucetRecaptchaBypass: true,
+        ...overrides,
       },
     };
-    const apiService = { post: jest.fn() };
 
     const service = new FaucetService(
       cachingService as any,
@@ -69,7 +81,8 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
   };
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
+    cachingService.incrementRemote.mockResolvedValue(1);
   });
 
   // cachingService.set is also used by the unrelated nonce-caching path
@@ -291,13 +304,20 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
       const service = buildService(token, '2');
       const recipient =
         'erd1qyu5wthldzr8wx5c9ucg8kjagg0jfs53s8nr3zpz3hypefsdd8ssycr6th';
-      cachingService.incrementRemote.mockResolvedValue(1);
+      cachingService.incrementRemote
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(2);
       cachingService.get.mockResolvedValue(0);
       await service.retrieveFunds(recipient, undefined, '127.0.0.1', '');
       const transactions = (
         service.provider?.sendTransaction as jest.Mock
       ).mock.calls.map(([tx]) => tx as Transaction);
       expect(transactions).toHaveLength(2);
+      expect(transactions.map((tx) => tx.nonce)).toEqual([
+        BigInt(1),
+        BigInt(2),
+      ]);
       const transfer = transactions[1];
       const identifier = Buffer.from('TOK-abcdef').toString('hex');
       expect(Buffer.from(transfer.data).toString()).toBe(
@@ -325,6 +345,193 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
     });
     await expect(service.getLatestNonce()).rejects.toThrow(
       'cannot be represented safely',
+    );
+  });
+
+  it('derives the configured PEM account and default HRP', () => {
+    const key = Mnemonic.generate().deriveKey();
+    const address = new UserSigner(key).getAddress('erd');
+    const dir = mkdtempSync(join(tmpdir(), 'faucet-test-'));
+    try {
+      const path = join(dir, 'account.pem');
+      writeFileSync(path, new UserPem(address.toBech32(), key).toText(), {
+        mode: 0o600,
+      });
+      const service = buildService('', '', {
+        faucetPrivateKeyMode: 'pem',
+        faucetPemPath: path,
+        hrp: undefined,
+      });
+      expect(service.faucetAddress).toBe(address.toBech32());
+      expect(service.isFaucetEnabled()).toBe(true);
+      expect(service.getSettings()).toEqual({
+        address: address.toBech32(),
+        amount: '5000000000000000000',
+        token: undefined,
+        tokenAmount: undefined,
+        recaptchaBypass: true,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['enabled', false, 'Faucet not enabled'],
+    ['signer', undefined, 'No signer initialized'],
+    ['provider', undefined, 'No provider initialized'],
+  ])(
+    'rejects an unavailable %s before claiming cooldown',
+    async (field, value, message) => {
+      const service = buildService();
+      Object.assign(service, { [field as string]: value });
+      await expect(
+        service.retrieveFunds(recipient, undefined, '127.0.0.1', ''),
+      ).rejects.toThrow(message as string);
+      expect(cachingService.incrementRemote).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects an invalid recipient and unavailable network configuration', async () => {
+    const service = buildService();
+    await expect(
+      service.retrieveFunds('invalid-address', undefined, '127.0.0.1', ''),
+    ).rejects.toThrow('Invalid bech32 address');
+    (service.provider?.getNetworkConfig as jest.Mock).mockResolvedValue(
+      undefined,
+    );
+    await expect(
+      service.retrieveFunds(recipient, undefined, '127.0.0.1', ''),
+    ).rejects.toThrow('Network config could not be fetched');
+    expect(service.provider?.sendTransaction).not.toHaveBeenCalled();
+    expect(cachingService.incrementRemote).not.toHaveBeenCalled();
+  });
+
+  it.each([false, undefined, null])(
+    'rejects unsuccessful captcha verification (%s)',
+    async (success) => {
+      const service = buildService('', '', { faucetRecaptchaBypass: false });
+      apiService.post.mockResolvedValue({ data: { success } });
+      await expect(
+        service.retrieveFunds(
+          recipient,
+          undefined,
+          '127.0.0.1',
+          'fixture-response',
+        ),
+      ).rejects.toThrow('Failed captcha check');
+      expect(cachingService.incrementRemote).not.toHaveBeenCalled();
+      expect(service.provider?.sendTransaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects failed captcha service requests, then accepts successful verification', async () => {
+    const service = buildService('TOK-abcdef-01', '16', {
+      faucetRecaptchaBypass: false,
+    });
+    apiService.post
+      .mockRejectedValueOnce(new Error('offline fixture'))
+      .mockResolvedValueOnce({ data: { success: true } });
+    await expect(
+      service.retrieveFunds(
+        recipient,
+        undefined,
+        '127.0.0.1',
+        'fixture-response',
+      ),
+    ).rejects.toThrow('Failed captcha check');
+    await expect(
+      service.retrieveFunds(recipient, 7, '127.0.0.1', 'fixture-response'),
+    ).resolves.toBe(true);
+    expect(service.provider?.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(service.getSettings()).toMatchObject({
+      token: 'TOK-abcdef',
+      tokenAmount: '16',
+      recaptchaBypass: false,
+    });
+  });
+
+  it('computes the remaining cooldown in whole seconds and handles missing or expired entries', async () => {
+    const service = buildService();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(100000);
+    try {
+      for (const [cached, expected] of [
+        [undefined, 0],
+        ['invalid', 0],
+        [99000, 0],
+        ['101001', 2],
+      ]) {
+        cachingService.get.mockResolvedValue(cached);
+        await expect(
+          service.getCooldownRemainingSeconds(recipient),
+        ).resolves.toBe(expected);
+      }
+      expect(service.provider?.getNetworkConfig).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('preserves the original send failure even if cache cleanup fails', async () => {
+    const service = buildService();
+    const original = new Error('original failure');
+    (service.provider?.sendTransaction as jest.Mock).mockRejectedValue(
+      original,
+    );
+    cachingService.decrementRemote.mockRejectedValue(
+      new Error('cache unavailable'),
+    );
+    cachingService.deleteRemote.mockRejectedValue(
+      new Error('cache unavailable'),
+    );
+    await expect(
+      service.retrieveFunds(recipient, undefined, '127.0.0.1', ''),
+    ).rejects.toBe(original);
+    expect(cachingService.decrementRemote).toHaveBeenCalledTimes(1);
+    expect(cachingService.deleteRemote).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not roll back explicitly supplied nonces', async () => {
+    const service = buildService();
+    const original = new Error('original failure');
+    (service.provider?.sendTransaction as jest.Mock).mockRejectedValue(
+      original,
+    );
+    await expect(
+      service.retrieveFunds(recipient, 9, '127.0.0.1', ''),
+    ).rejects.toBe(original);
+    expect(cachingService.decrementRemote).not.toHaveBeenCalled();
+    expect(cachingService.deleteRemote).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses an existing chain-scoped cached nonce and preserves the exact amount', async () => {
+    const service = buildService('TOK-abcdef', '16');
+    cachingService.get.mockResolvedValue(8);
+    cachingService.incrementRemote
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(9)
+      .mockResolvedValueOnce(10);
+    await service.retrieveFunds(recipient, undefined, '127.0.0.1', '');
+    const transactions = (
+      service.provider?.sendTransaction as jest.Mock
+    ).mock.calls.map(([tx]) => tx as Transaction);
+    expect(transactions.map((tx) => tx.nonce)).toEqual([BigInt(9), BigInt(10)]);
+    expect(Buffer.from(transactions[1].data).toString()).toBe(
+      'ESDTTransfer@544f4b2d616263646566@10',
+    );
+    expect(service.provider?.getAccount).not.toHaveBeenCalled();
+  });
+
+  it('requires an initialized account and provider for nonce retrieval', async () => {
+    const service = buildService();
+    service.faucetAccount = undefined;
+    await expect(service.getLatestNonce()).rejects.toThrow(
+      'No faucet account initialized',
+    );
+    const another = buildService();
+    another.provider = undefined;
+    await expect(another.getLatestNonce()).rejects.toThrow(
+      'No provider initialized',
     );
   });
 });

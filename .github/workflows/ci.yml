@@ -32,6 +32,6 @@ jobs:
       - run: npm ci
       - run: npm ls --all
       - run: npx eslint "{apps,libs,test}/**/*.ts"
-      - run: npm test -- --ci --runInBand
+      - run: npm test -- --ci --runInBand --coverage
       - run: npm run build:all
       - run: npm run test:e2e -- --runInBand --detectOpenHandles

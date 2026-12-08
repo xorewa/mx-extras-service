@@ -109,23 +109,40 @@
       "json",
       "ts"
     ],
-    "rootDir": "apps",
+    "rootDir": ".",
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
     "collectCoverageFrom": [
-      "**/*.(t|j)s"
+      "apps/**/src/**/*.{ts,js}",
+      "libs/**/src/**/*.{ts,js}",
+      "!**/*.spec.ts",
+      "!**/*.d.ts"
     ],
-    "coverageDirectory": "../coverage",
+    "coverageDirectory": "coverage",
     "testEnvironment": "node",
     "moduleNameMapper": {
-      "^@libs/common(|/.*)$": "<rootDir>/../libs/common/src/$1",
-      "^@libs/common": "<rootDir>/../libs/common",
-      "^@libs/entities(|/.*)$": "<rootDir>/../libs/entities/src/$1",
-      "^@libs/entities": "<rootDir>/../libs/entities",
-      "^@libs/services(|/.*)$": "<rootDir>/../libs/services/src/$1",
-      "^@libs/services": "<rootDir>/../libs/services"
+      "^@libs/common(|/.*)$": "<rootDir>/libs/common/src/$1",
+      "^@libs/common": "<rootDir>/libs/common",
+      "^@libs/entities(|/.*)$": "<rootDir>/libs/entities/src/$1",
+      "^@libs/entities": "<rootDir>/libs/entities",
+      "^@libs/services(|/.*)$": "<rootDir>/libs/services/src/$1",
+      "^@libs/services": "<rootDir>/libs/services"
+    },
+    "coverageThreshold": {
+      "global": {
+        "statements": 91,
+        "branches": 90.1,
+        "functions": 91,
+        "lines": 91
+      },
+      "./apps/faucet/src/endpoints/faucet/faucet.service.ts": {
+        "statements": 91,
+        "branches": 91,
+        "functions": 91,
+        "lines": 91
+      }
     }
   },
   "overrides": {
