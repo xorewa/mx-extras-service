@@ -1,6 +1,11 @@
 import { ServiceUnavailableException } from '@nestjs/common';
-import { Mnemonic } from '@multiversx/sdk-wallet';
-import { ErrNetworkProvider } from '@multiversx/sdk-network-providers/out/errors';
+import {
+  ErrNetworkProvider,
+  Mnemonic,
+  Transaction,
+  TransactionComputer,
+  UserVerifier,
+} from '@multiversx/sdk-core';
 import { FaucetService } from './faucet.service';
 
 // Exercises the real FaucetService.retrieveFunds() -- only the CacheService
@@ -20,7 +25,7 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
     deleteRemote: jest.fn(),
   };
 
-  const buildService = () => {
+  const buildService = (faucetToken = '', faucetTokenAmount = '') => {
     const apiConfigService = {
       config: {
         gatewayUrl: 'https://example-gateway.invalid',
@@ -29,7 +34,8 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
         faucetPrivateKeyMode: 'mnemonic',
         faucetMnemonic: Mnemonic.generate().toString(),
         faucetAmount: '5000000000000000000',
-        faucetToken: '',
+        faucetToken,
+        faucetTokenAmount,
         faucetCooldownSameAddressInSec: 600,
         faucetRecaptchaBypass: true,
       },
@@ -47,14 +53,16 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
     // derivation, the lock/send/release logic under test) stays real.
     let nonce = 0;
     (service.provider as any).getNetworkConfig = jest.fn().mockResolvedValue({
-      ChainID: 'T',
-      MinGasLimit: 50000,
-      MinGasPrice: 1000000000,
+      chainID: 'T',
+      minGasLimit: BigInt(50000),
+      minGasPrice: BigInt(1000000000),
     });
-    (service.provider as any).sendTransaction = jest.fn().mockResolvedValue('txhash');
+    (service.provider as any).sendTransaction = jest
+      .fn()
+      .mockResolvedValue('txhash');
     (service.provider as any).getAccount = jest.fn().mockResolvedValue({
-      nonce: nonce++,
-      balance: '0',
+      nonce: BigInt(nonce++),
+      balance: BigInt(0),
     });
 
     return service;
@@ -141,7 +149,8 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
       .mockResolvedValueOnce(1)
       .mockResolvedValueOnce(2);
 
-    const address = 'erd1qyu5wthldzr8wx5c9ucg8kjagg0jfs53s8nr3zpz3hypefsdd8ssycr6th';
+    const address =
+      'erd1qyu5wthldzr8wx5c9ucg8kjagg0jfs53s8nr3zpz3hypefsdd8ssycr6th';
     const [first, second] = await Promise.all([
       service.retrieveFunds(address, undefined, '127.0.0.1', ''),
       service.retrieveFunds(address, undefined, '127.0.0.1', ''),
@@ -174,7 +183,9 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
     const service = buildService();
     cachingService.incrementRemote.mockResolvedValue(1);
     const sendError = new Error('network provider unreachable');
-    (service.provider as any).sendTransaction = jest.fn().mockRejectedValue(sendError);
+    (service.provider as any).sendTransaction = jest
+      .fn()
+      .mockRejectedValue(sendError);
 
     await expect(
       service.retrieveFunds(
@@ -246,5 +257,74 @@ describe('FaucetService.retrieveFunds (cooldown lock)', () => {
         '',
       ),
     ).rejects.toBe(otherGatewayError);
+  });
+
+  it('preserves exact EGLD transfer fields and verifies the SDK 16 signature', async () => {
+    const service = buildService();
+    cachingService.incrementRemote.mockResolvedValue(1);
+    const recipient =
+      'erd1qyu5wthldzr8wx5c9ucg8kjagg0jfs53s8nr3zpz3hypefsdd8ssycr6th';
+    await service.retrieveFunds(recipient, 7, '127.0.0.1', '');
+    const transaction = (service.provider?.sendTransaction as jest.Mock).mock
+      .calls[0][0] as Transaction;
+    expect(transaction.nonce).toBe(BigInt(7));
+    expect(transaction.value).toBe(BigInt('5000000000000000000'));
+    expect(transaction.gasLimit).toBe(BigInt(50000));
+    expect(transaction.gasPrice).toBe(BigInt(1000000000));
+    expect(transaction.chainID).toBe('T');
+    expect(transaction.sender.toBech32()).toBe(service.faucetAddress);
+    expect(transaction.receiver.toBech32()).toBe(recipient);
+    expect(
+      await UserVerifier.fromAddress(transaction.sender).verify(
+        new TransactionComputer().computeBytesForVerifying(transaction),
+        transaction.signature,
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    ['TOK-abcdef', false],
+    ['TOK-abcdef-01', true],
+  ])(
+    'preserves token transfer destination and payload for %s',
+    async (token, nft) => {
+      const service = buildService(token, '2');
+      const recipient =
+        'erd1qyu5wthldzr8wx5c9ucg8kjagg0jfs53s8nr3zpz3hypefsdd8ssycr6th';
+      cachingService.incrementRemote.mockResolvedValue(1);
+      cachingService.get.mockResolvedValue(0);
+      await service.retrieveFunds(recipient, undefined, '127.0.0.1', '');
+      const transactions = (
+        service.provider?.sendTransaction as jest.Mock
+      ).mock.calls.map(([tx]) => tx as Transaction);
+      expect(transactions).toHaveLength(2);
+      const transfer = transactions[1];
+      const identifier = Buffer.from('TOK-abcdef').toString('hex');
+      expect(Buffer.from(transfer.data).toString()).toBe(
+        nft
+          ? `ESDTNFTTransfer@${identifier}@01@02@${transactions[0].receiver.toHex()}`
+          : `ESDTTransfer@${identifier}@02`,
+      );
+      expect(transfer.receiver.toBech32()).toBe(
+        nft ? service.faucetAddress : recipient,
+      );
+      expect(transfer.gasLimit).toBe(BigInt(500000));
+      expect(
+        await UserVerifier.fromAddress(transfer.sender).verify(
+          new TransactionComputer().computeBytesForVerifying(transfer),
+          transfer.signature,
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it('rejects a network nonce that cannot be represented safely by the existing cache contract', async () => {
+    const service = buildService();
+    (service.provider?.getAccount as jest.Mock).mockResolvedValue({
+      nonce: BigInt(Number.MAX_SAFE_INTEGER) + BigInt(1),
+    });
+    await expect(service.getLatestNonce()).rejects.toThrow(
+      'cannot be represented safely',
+    );
   });
 });

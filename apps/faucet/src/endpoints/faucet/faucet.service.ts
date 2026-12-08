@@ -8,18 +8,17 @@ import {
   Account,
   Address,
   Transaction,
-  TransactionPayload,
-} from '@multiversx/sdk-core';
-import { Mnemonic, UserSigner } from '@multiversx/sdk-wallet';
-import { FaucetSettings } from './entities/faucet.settings';
-import {
+  ErrNetworkProvider,
+  Mnemonic,
   NetworkConfig,
   ProxyNetworkProvider,
-} from '@multiversx/sdk-network-providers/out';
-import { ErrNetworkProvider } from '@multiversx/sdk-network-providers/out/errors';
+  TransactionComputer,
+  UserSecretKey,
+  UserSigner,
+} from '@multiversx/sdk-core';
+import { FaucetSettings } from './entities/faucet.settings';
 import qs from 'qs';
 import { readFileSync } from 'fs';
-import { UserSecretKey } from '@multiversx/sdk-wallet/out';
 import { ApiService } from '@multiversx/sdk-nestjs-http';
 import { CacheService } from '@multiversx/sdk-nestjs-cache';
 import { CacheInfo } from '@libs/common';
@@ -31,6 +30,7 @@ export class FaucetService {
   private readonly logger: Logger;
 
   private networkConfig?: NetworkConfig;
+  private readonly transactionComputer = new TransactionComputer();
 
   provider?: ProxyNetworkProvider;
   faucetAccount?: Account;
@@ -48,6 +48,7 @@ export class FaucetService {
 
     this.provider = new ProxyNetworkProvider(
       this.apiConfigService.config.gatewayUrl,
+      { clientName: 'mx-extras-service' },
     );
     const privateKeyMode = this.apiConfigService.config.faucetPrivateKeyMode;
     let secretKey;
@@ -69,8 +70,8 @@ export class FaucetService {
       ? this.apiConfigService.config.hrp
       : 'erd';
     this.signer = new UserSigner(secretKey);
-    this.faucetAddress = this.signer.getAddress(this.hrp).bech32();
-    this.faucetAccount = new Account(Address.newFromBech32(this.faucetAddress));
+    this.faucetAddress = this.signer.getAddress(this.hrp).toBech32();
+    this.faucetAccount = new Account(secretKey, this.hrp);
     this.enabled = this.faucetAddress.length > 0;
   }
 
@@ -130,7 +131,7 @@ export class FaucetService {
       Constants.oneSecond() *
       this.apiConfigService.config.faucetCooldownSameAddressInSec;
     const isSelfFaucetAddress = address === this.faucetAddress;
-    const lockKey = CacheInfo.FaucetLock(address, networkConfig.ChainID).key;
+    const lockKey = CacheInfo.FaucetLock(address, networkConfig.chainID).key;
 
     // Atomically claim this address's cooldown slot via Redis INCR *before*
     // sending anything, so only the caller that observes the result === 1
@@ -179,31 +180,31 @@ export class FaucetService {
     // nonces actually obtained from the cache in *this* call are rolled
     // back -- not ones passed in explicitly via the `nonce` parameter.
     let nonceCallsThisAttempt = 0;
-    const getNonceTracked = async () => {
+    const getNonceTracked = () => {
       nonceCallsThisAttempt += 1;
       return this.getNonce();
     };
 
     try {
       const tx = new Transaction({
-        chainID: networkConfig.ChainID,
-        gasLimit: networkConfig.MinGasLimit,
-        gasPrice: networkConfig.MinGasPrice,
+        chainID: networkConfig.chainID,
+        gasLimit: networkConfig.minGasLimit,
+        gasPrice: networkConfig.minGasPrice,
         receiver: Address.newFromBech32(address),
-        value: this.apiConfigService.config.faucetAmount,
+        value: BigInt(this.apiConfigService.config.faucetAmount),
         sender: Address.newFromBech32(this.faucetAddress),
       });
 
       const txNonce = nonce ?? (await getNonceTracked());
 
       this.logger.log(
-        `Sending faucet xEGLD to address '${address}' with nonce '${txNonce}', ip '${clientIp}', chain ID '${networkConfig.ChainID.valueOf()}'`,
+        `Sending faucet xEGLD to address '${address}' with nonce '${txNonce}', ip '${clientIp}', chain ID '${networkConfig.chainID.valueOf()}'`,
       );
 
-      tx.setNonce(txNonce);
+      tx.nonce = BigInt(txNonce);
 
-      const signature = await this.signer.sign(tx.serializeForSigning());
-      tx.applySignature(signature);
+      const signature = await this.signer.sign(this.transactionComputer.computeBytesForSigning(tx));
+      tx.signature = signature;
 
       await this.provider.sendTransaction(tx);
 
@@ -212,14 +213,14 @@ export class FaucetService {
         const tx2 = this.getTransaction(address, faucetToken, networkConfig);
 
         const nonce2 = await getNonceTracked();
-        tx2.setNonce(nonce2);
+        tx2.nonce = BigInt(nonce2);
 
         this.logger.log(
           `Sending faucet token to address '${address}' with nonce '${nonce2}', ip '${clientIp}'`,
         );
 
-        const signature2 = await this.signer.sign(tx2.serializeForSigning());
-        tx2.applySignature(signature2);
+        const signature2 = await this.signer.sign(this.transactionComputer.computeBytesForSigning(tx2));
+        tx2.signature = signature2;
 
         await this.provider.sendTransaction(tx2);
       }
@@ -231,7 +232,7 @@ export class FaucetService {
       const cooldownExpiresAt = Date.now() + cooldownTtlSeconds * 1000;
 
       await this.cachingService.set(
-        CacheInfo.FaucetAddress(address, networkConfig.ChainID).key,
+        CacheInfo.FaucetAddress(address, networkConfig.chainID).key,
         cooldownExpiresAt,
         cooldownTtlSeconds,
       );
@@ -245,7 +246,7 @@ export class FaucetService {
       for (let i = 0; i < nonceCallsThisAttempt; i++) {
         try {
           await this.cachingService.decrementRemote(
-            CacheInfo.FaucetNonce(this.faucetAddress, networkConfig.ChainID)
+            CacheInfo.FaucetNonce(this.faucetAddress, networkConfig.chainID)
               .key,
           );
         } catch (releaseError) {
@@ -301,7 +302,7 @@ export class FaucetService {
   async getCooldownRemainingSeconds(address: string): Promise<number> {
     const networkConfig = await this.getNetworkConfig();
     const raw = await this.cachingService.get<number | string>(
-      CacheInfo.FaucetAddress(address, networkConfig?.ChainID).key,
+      CacheInfo.FaucetAddress(address, networkConfig?.chainID).key,
     );
 
     // Tolerate a numeric string in case a cache layer returns the value
@@ -340,25 +341,25 @@ export class FaucetService {
     );
 
     const isNft = faucetToken.split('-').length === 3;
-    let dataField = new TransactionPayload(
+    let dataField = Buffer.from(
       `ESDTTransfer@${tokenHex}@${tokenAmountHex}`,
     );
     let receiverAddress = address;
 
     if (isNft) {
       const tokenNonceHex = faucetToken.split('-')[2];
-      dataField = new TransactionPayload(
+      dataField = Buffer.from(
         `ESDTNFTTransfer@${tokenHex}@${tokenNonceHex}@${tokenAmountHex}@${Address.newFromBech32(
           address,
-        ).hex()}`,
+        ).toHex()}`,
       );
       receiverAddress = this.faucetAddress;
     }
 
     return new Transaction({
-      chainID: networkConfig.ChainID,
-      gasPrice: networkConfig.MinGasPrice,
-      gasLimit: 500000,
+      chainID: networkConfig.chainID,
+      gasPrice: networkConfig.minGasPrice,
+      gasLimit: BigInt(500000),
       receiver: Address.newFromBech32(receiverAddress),
       data: dataField,
       sender: Address.newFromBech32(this.faucetAddress),
@@ -369,7 +370,7 @@ export class FaucetService {
     const networkConfig = await this.getNetworkConfig();
     const cacheInfo = CacheInfo.FaucetNonce(
       this.faucetAddress,
-      networkConfig?.ChainID,
+      networkConfig?.chainID,
     );
 
     const value = await this.cachingService.get(cacheInfo.key);
@@ -398,9 +399,12 @@ export class FaucetService {
     }
 
     const account = await this.provider.getAccount(this.faucetAccount.address);
-    this.faucetAccount.update(account);
-
-    return this.faucetAccount.nonce.valueOf();
+    this.faucetAccount.nonce = account.nonce;
+    const nonce = Number(account.nonce);
+    if (!Number.isSafeInteger(nonce) || nonce < 0) {
+      throw new Error('Faucet nonce cannot be represented safely by the cache');
+    }
+    return nonce;
   }
 
   private padHex(value: string): string {

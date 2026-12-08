@@ -32,10 +32,6 @@ module.exports = {
         pattern: 'libs/common'
       },
       {
-        type: 'libs/database',
-        pattern: 'libs/database'
-      },
-      {
         type: 'libs/entities',
         pattern: 'libs/entities'
       },
@@ -70,12 +66,8 @@ module.exports = {
           allow: ['libs/common', 'libs/entities', 'libs/services']
         },
         {
-          from: 'libs/database',
-          allow: ['libs/common', 'libs/entities']
-        },
-        {
           from: 'libs/services',
-          allow: ['libs/common', 'libs/entities', 'libs/database']
+          allow: ['libs/common', 'libs/entities']
         },
         {
           from: 'libs/common',
@@ -94,14 +86,6 @@ module.exports = {
       "rules": {
         "no-restricted-imports": ["error", {
           "patterns": ["@libs/common*"]
-        }]
-      }
-    },
-    {
-      "files": ["libs/database/**/*.ts"],
-      "rules": {
-        "no-restricted-imports": ["error", {
-          "patterns": ["@libs/database*"]
         }]
       }
     },

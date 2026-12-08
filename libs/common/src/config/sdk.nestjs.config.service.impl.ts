@@ -1,9 +1,9 @@
 import { Injectable } from "@nestjs/common";
-import { ErdnestConfigService } from "@multiversx/sdk-nestjs-common";
+import { MxnestConfigService } from "@multiversx/sdk-nestjs-common";
 import { CommonConfigService } from "./common.config.service";
 
 @Injectable()
-export class SdkNestjsConfigServiceImpl implements ErdnestConfigService {
+export class SdkNestjsConfigServiceImpl implements MxnestConfigService {
   constructor(
     private readonly commonConfigService: CommonConfigService,
   ) { }

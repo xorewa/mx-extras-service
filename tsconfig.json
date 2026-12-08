@@ -49,12 +49,6 @@
       "@libs/entities/*": [
         "./libs/entities/src/*"
       ],
-      "@libs/database": [
-        "./libs/database/src"
-      ],
-      "@libs/database/*": [
-        "./libs/database/src/*"
-      ],
       "@libs/services": [
         "./libs/services/src"
       ],
