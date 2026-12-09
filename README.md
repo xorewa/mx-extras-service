@@ -110,3 +110,28 @@ $ npm run test:e2e
 # test coverage
 $ npm run test:cov
 ```
+
+### Optional wallet Tools API
+
+The Extras instance can additionally serve the wallet's passkey verification
+and MultiSig board registry. Set the following variables on **your** service:
+
+- `TOOLS_DATABASE_URL`: PostgreSQL connection string, supplied as a deployment secret.
+- `TOOLS_PASSKEY_ORIGIN`: exact HTTPS origin of the wallet.
+- `TOOLS_PASSKEY_RP_ID`: relying party ID for that wallet origin.
+- `NETWORK`: the network served by this Extras instance.
+
+Include the wallet origin in the existing Native Auth/CORS accepted-origins
+configuration. The wallet's matching network-specific Tools API URL must point
+to this service. The modules do not require a database for faucet-only operation.
+When configured, the additive schema is created transactionally at startup.
+Use a separate isolated database for each deployment and back up its public
+credential records and board associations. No wallet signing key or passkey PRF
+output is stored.
+
+The endpoints are `GET /passkeys/challenge`, `POST /passkeys/register/verify`,
+`POST /passkeys/authentication/verify`, and authenticated
+`GET/POST /multisig/contract`, `DELETE /multisig/contract/:id`.
+Passkey assertions verify public WebAuthn credentials; they are not a substitute
+for a wallet's blockchain Native Auth signature. Board associations are scoped
+to the authenticated blockchain account and the service's network.

@@ -2,6 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
   Account,
+  Address,
   Message,
   Mnemonic,
   Transaction,
@@ -11,6 +12,7 @@ import {
 } from '@multiversx/sdk-core';
 import { NativeAuthClient } from '@multiversx/sdk-native-auth-client';
 import { createServer, Server } from 'http';
+import { randomBytes } from 'crypto';
 import { AddressInfo } from 'net';
 import { REDIS_CLIENT_TOKEN } from '@multiversx/sdk-nestjs-redis';
 import Redis from 'ioredis';
@@ -24,13 +26,26 @@ describe('Faucet application (e2e)', () => {
   let gateway: Server;
   let apiUrl: string;
   const receivedTransactions: Transaction[] = [];
-  const blockHash = 'a'.repeat(64);
+  const blockHash = randomBytes(32).toString('hex');
+  const toolsDb = process.env.TOOLS_TEST_DATABASE_URL;
   const timestamp = Math.floor(Date.now() / 1000);
 
   beforeAll(async () => {
     // Use only local fixture endpoints and ephemeral test-only credentials.
     // No real gateway or public-network transaction is used by this suite.
     process.env.NETWORK = 'custom';
+    if (toolsDb) {
+      const url = new URL(toolsDb);
+      if (
+        !['localhost', '127.0.0.1'].includes(url.hostname) ||
+        url.pathname !== '/tools_test' ||
+        url.search
+      )
+        throw new Error('Tools tests require isolated local fixture.');
+      process.env.TOOLS_DATABASE_URL = toolsDb;
+      process.env.TOOLS_PASSKEY_ORIGIN = 'https://localhost:3005';
+      process.env.TOOLS_PASSKEY_RP_ID = 'localhost';
+    }
     gateway = createServer(async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       res.setHeader('content-type', 'application/json');
@@ -124,6 +139,9 @@ describe('Faucet application (e2e)', () => {
       await new Promise<void>((resolve) => gateway.close(() => resolve()));
     }
     delete process.env.FAUCET_MNEMONIC;
+    delete process.env.TOOLS_DATABASE_URL;
+    delete process.env.TOOLS_PASSKEY_ORIGIN;
+    delete process.env.TOOLS_PASSKEY_RP_ID;
   });
 
   it('serves /hello on the private module', async () => {
@@ -194,4 +212,85 @@ describe('Faucet application (e2e)', () => {
     await call().expect(429);
     expect(receivedTransactions).toHaveLength(1);
   });
+  it('requires Native Auth on all board registry routes', async () => {
+    const api = request.default(publicApp.getHttpServer());
+    await api.get('/multisig/contract').expect(403);
+    await api.post('/multisig/contract').send({}).expect(403);
+    await api.delete('/multisig/contract/1').expect(403);
+  });
+
+  (toolsDb ? it : it.skip)(
+    'isolates the board registry across two independently signed Native Auth identities',
+    async () => {
+      const origin = 'https://localhost:3005';
+      const client = new NativeAuthClient({
+        origin,
+        apiUrl,
+        expirySeconds: 60,
+      });
+      const authenticate = async () => {
+        const account = new Account(UserSecretKey.generate());
+        const address = account.address.toBech32();
+        const init = await client.initialize();
+        const signature = await account.signMessage(
+          new Message({
+            data: Buffer.from(address + init),
+            address: account.address,
+          }),
+        );
+        return {
+          address,
+          auth:
+            'Bearer ' +
+            client.getToken(
+              address,
+              init,
+              Buffer.from(signature).toString('hex'),
+            ),
+        };
+      };
+      const first = await authenticate();
+      const second = await authenticate();
+      const contract = Address.newFromHex(
+        '00000000000000000500' + '01'.repeat(22),
+      ).toBech32();
+      const api = request.default(publicApp.getHttpServer());
+      const created = await api
+        .post('/multisig/contract')
+        .set('origin', origin)
+        .set('authorization', first.auth)
+        .send({ contract, address: second.address })
+        .expect(201);
+      expect(created.body.address).toBe(first.address);
+      expect(created.body.contract).toBe(contract);
+      await api
+        .get('/multisig/contract')
+        .set('origin', origin)
+        .set('authorization', second.auth)
+        .expect(200)
+        .expect([]);
+      await api
+        .delete('/multisig/contract/' + created.body.id)
+        .set('origin', origin)
+        .set('authorization', second.auth)
+        .expect(404);
+      await api
+        .get('/multisig/contract')
+        .set('origin', origin)
+        .set('authorization', first.auth)
+        .expect(200)
+        .expect([created.body]);
+      await api
+        .delete('/multisig/contract/' + created.body.id)
+        .set('origin', origin)
+        .set('authorization', first.auth)
+        .expect(200);
+      await api
+        .get('/multisig/contract')
+        .set('origin', origin)
+        .set('authorization', first.auth)
+        .expect(200)
+        .expect([]);
+    },
+  );
 });

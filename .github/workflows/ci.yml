@@ -1,17 +1,31 @@
 name: CI
 
 # Verification only -- no deploy, no secrets, no publish steps. Scoped to
-# NewArc and the dedicated dependency-upgrade branch; never main.
+# NewArc and the dedicated development branches; never main.
 on:
   push:
-    branches: [NewArc, drwa/sp2/multiversx-latest-upgrade]
+    branches: [NewArc, drwa/sp2/multiversx-latest-upgrade, drwa/sp2/wallet-feature-parity]
   pull_request:
-    branches: [NewArc, drwa/sp2/multiversx-latest-upgrade]
+    branches: [NewArc, drwa/sp2/multiversx-latest-upgrade, drwa/sp2/wallet-feature-parity]
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      TOOLS_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/tools_test
     services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: tools_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tools_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
       redis:
         image: redis:alpine
         ports:
